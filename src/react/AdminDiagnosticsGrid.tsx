@@ -77,6 +77,7 @@ export function AdminDiagnosticsGrid({
     "all",
   );
   const [refreshing, setRefreshing] = React.useState(false);
+  const [refreshError, setRefreshError] = React.useState<string | null>(null);
 
   const configuredCount = diagnostics.filter((d) => d.configured).length;
 
@@ -104,8 +105,13 @@ export function AdminDiagnosticsGrid({
       return;
     }
     setRefreshing(true);
+    setRefreshError(null);
     try {
       await onRefresh();
+    } catch (err) {
+      setRefreshError(
+        err instanceof Error ? err.message : "Failed to refresh diagnostics.",
+      );
     } finally {
       setRefreshing(false);
     }
@@ -196,6 +202,14 @@ export function AdminDiagnosticsGrid({
       </div>
 
       <div className="space-y-6 p-5">
+        {refreshError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+          >
+            {refreshError}
+          </div>
+        )}
         {groups.length === 0 ? (
           <div className="rounded-xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
             No diagnostics match the selected filter.

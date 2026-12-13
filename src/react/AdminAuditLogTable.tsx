@@ -4,7 +4,10 @@ import {
   extractDistinctValues,
   filterAuditLogs,
   formatAdminTimestamp,
+  normalizePositiveInteger,
   paginateItems,
+  paginateServerItems,
+  safeStringifyMetadata,
 } from "../core/helpers";
 import type {
   AdminAdapter,
@@ -65,48 +68,30 @@ export function AdminAuditLogTable({
   className,
   classNames,
 }: AdminAuditLogTableProps): React.ReactElement {
+  const safePageSize = normalizePositiveInteger(pageSize, 20);
   const [actionFilter, setActionFilter] = React.useState("all");
   const [actorFilter, setActorFilter] = React.useState("");
   const [targetFilter, setTargetFilter] = React.useState("");
   const [page, setPage] = React.useState(1);
+  const [queryError, setQueryError] = React.useState<string | null>(null);
   const [expandedIds, setExpandedIds] = React.useState<Record<string, boolean>>(
     {},
   );
 
-  const firstRenderRef = React.useRef(true);
+  const callbacksRef = React.useRef({ adapter, onQueryChange });
+  callbacksRef.current = { adapter, onQueryChange };
+  const querySeqRef = React.useRef(0);
 
-  const actionsList = React.useMemo(
-    () =>
-      extractDistinctValues(
-        entries.map((entry) => entry.action),
-        availableActions ?? [],
-      ),
-    [entries, availableActions],
-  );
-
-  React.useEffect(() => {
-    if (firstRenderRef.current) {
-      firstRenderRef.current = false;
-      return;
+  const actionsList = React.useMemo(() => {
+    const base = extractDistinctValues(
+      entries.map((entry) => entry.action),
+      availableActions ?? [],
+    );
+    if (actionFilter !== "all") {
+      return extractDistinctValues([actionFilter], base);
     }
-    const query: AdminAuditQuery = {
-      action: actionFilter === "all" ? undefined : actionFilter,
-      actor: actorFilter.trim() || undefined,
-      target: targetFilter.trim() || undefined,
-      page,
-      pageSize,
-    };
-    onQueryChange?.(query);
-    void adapter?.onAuditQueryChange?.(query);
-  }, [
-    actionFilter,
-    actorFilter,
-    targetFilter,
-    page,
-    pageSize,
-    adapter,
-    onQueryChange,
-  ]);
+    return base;
+  }, [entries, availableActions, actionFilter]);
 
   const filtered = React.useMemo(() => {
     if (filterMode === "server") {
@@ -121,25 +106,58 @@ export function AdminAuditLogTable({
 
   const paginated = React.useMemo(() => {
     if (filterMode === "server") {
-      const total = totalCount ?? entries.length;
-      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
-      const safePage = Math.min(Math.max(1, page), totalPages);
-      const startIndex = total === 0 ? 0 : (safePage - 1) * pageSize + 1;
-      const endIndex = Math.min(total, startIndex + entries.length - 1);
-      return {
-        items: [...entries],
-        page: safePage,
-        pageSize,
-        totalItems: total,
-        totalPages,
-        startIndex,
-        endIndex: total === 0 ? 0 : endIndex,
-        hasPrev: safePage > 1,
-        hasNext: safePage < totalPages,
-      };
+      return paginateServerItems(entries, totalCount, page, safePageSize);
     }
-    return paginateItems(filtered, page, pageSize);
-  }, [filterMode, filtered, entries, totalCount, page, pageSize]);
+    return paginateItems(filtered, page, safePageSize);
+  }, [filterMode, filtered, entries, totalCount, page, safePageSize]);
+
+  React.useEffect(() => {
+    if (page !== paginated.page) {
+      setPage(paginated.page);
+    }
+  }, [page, paginated.page]);
+
+  const normalizedQuery = React.useMemo<AdminAuditQuery>(
+    () => ({
+      action: actionFilter === "all" ? undefined : actionFilter,
+      actor: actorFilter.trim() || undefined,
+      target: targetFilter.trim() || undefined,
+      page: paginated.page,
+      pageSize: safePageSize,
+    }),
+    [actionFilter, actorFilter, targetFilter, paginated.page, safePageSize],
+  );
+  const queryKey = JSON.stringify(normalizedQuery);
+  const lastEmittedQueryKeyRef = React.useRef<string>(queryKey);
+
+  React.useEffect(() => {
+    if (queryKey === lastEmittedQueryKeyRef.current) {
+      return;
+    }
+    lastEmittedQueryKeyRef.current = queryKey;
+    const seq = ++querySeqRef.current;
+    setQueryError(null);
+    const { adapter: currentAdapter, onQueryChange: currentOnQueryChange } =
+      callbacksRef.current;
+    try {
+      currentOnQueryChange?.(normalizedQuery);
+    } catch {
+      // Ignore consumer sync callback error during notification
+    }
+    if (currentAdapter?.onAuditQueryChange) {
+      Promise.resolve()
+        .then(() => currentAdapter.onAuditQueryChange?.(normalizedQuery))
+        .catch((err) => {
+          if (querySeqRef.current === seq) {
+            setQueryError(
+              err instanceof Error
+                ? err.message
+                : "Could not load audit logs. Please try again.",
+            );
+          }
+        });
+    }
+  }, [queryKey, normalizedQuery]);
 
   const hasFilters =
     actionFilter !== "all" ||
@@ -244,6 +262,14 @@ export function AdminAuditLogTable({
       </div>
 
       <div className="p-5">
+        {queryError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+          >
+            {queryError}
+          </div>
+        )}
         {paginated.items.length === 0 ? (
           <div
             data-slot="admin-audit-empty"
@@ -360,7 +386,7 @@ export function AdminAuditLogTable({
                               )}
                               <pre className="overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-950 p-3 font-mono text-xs leading-relaxed text-neutral-100 dark:border-neutral-800">
                                 <code>
-                                  {JSON.stringify(log.metadata ?? {}, null, 2)}
+                                  {safeStringifyMetadata(log.metadata ?? {}, 2)}
                                 </code>
                               </pre>
                             </div>
@@ -391,7 +417,7 @@ export function AdminAuditLogTable({
               <button
                 type="button"
                 disabled={!paginated.hasPrev}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => setPage(Math.max(1, paginated.page - 1))}
                 className={BTN_OUTLINE}
               >
                 Previous
@@ -403,7 +429,7 @@ export function AdminAuditLogTable({
                 type="button"
                 disabled={!paginated.hasNext}
                 onClick={() =>
-                  setPage((p) => Math.min(paginated.totalPages, p + 1))
+                  setPage(Math.min(paginated.totalPages, paginated.page + 1))
                 }
                 className={BTN_OUTLINE}
               >

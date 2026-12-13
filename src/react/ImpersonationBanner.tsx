@@ -64,9 +64,10 @@ export function ImpersonationBanner({
       ? `admin #${impersonation.originalAdminId}`
       : null);
 
+  const canStop = Boolean(onStop || adapter?.stopImpersonation);
+
   const handleStop = async () => {
-    const trigger = onStop ?? adapter?.stopImpersonation;
-    if (!trigger || stopping) {
+    if (!canStop || stopping) {
       return;
     }
 
@@ -74,15 +75,25 @@ export function ImpersonationBanner({
     setErrorMessage(null);
 
     try {
-      await trigger();
-      onSuccess?.();
+      if (onStop) {
+        await onStop();
+      } else {
+        await adapter?.stopImpersonation?.();
+      }
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to stop impersonation.";
       setErrorMessage(message);
       onError?.(message);
+      return;
     } finally {
       setStopping(false);
+    }
+
+    try {
+      onSuccess?.();
+    } catch {
+      // Do not misreport a completed stopImpersonation operation as failed.
     }
   };
 
@@ -118,7 +129,8 @@ export function ImpersonationBanner({
         <button
           type="button"
           data-slot="impersonation-stop-button"
-          disabled={stopping}
+          disabled={stopping || !canStop}
+          title={!canStop ? "No stop impersonation handler configured" : undefined}
           onClick={() => {
             void handleStop();
           }}

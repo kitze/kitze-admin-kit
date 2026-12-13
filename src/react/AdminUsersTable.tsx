@@ -4,7 +4,10 @@ import {
   canManageTargetUser,
   extractDistinctValues,
   filterAdminUsers,
+  formatAdminNumber,
+  normalizePositiveInteger,
   paginateItems,
+  paginateServerItems,
 } from "../core/helpers";
 import type {
   AdminAdapter,
@@ -76,7 +79,7 @@ export function AdminUsersTable({
   filterMode = "client",
   initialQuery,
   totalCount,
-  pageSize = 20,
+  pageSize: pageSizeProp,
   searchDebounceMs = 250,
   availableRoles,
   availablePlans,
@@ -92,41 +95,62 @@ export function AdminUsersTable({
   className,
   classNames,
 }: AdminUsersTableProps): React.ReactElement {
+  const idPrefix = React.useId();
+  const pageSize = normalizePositiveInteger(
+    pageSizeProp ?? initialQuery?.pageSize,
+    20,
+  );
   const [search, setSearch] = React.useState(initialQuery?.search ?? "");
   const [roleFilter, setRoleFilter] = React.useState(initialQuery?.role ?? "all");
   const [planFilter, setPlanFilter] = React.useState(initialQuery?.plan ?? "all");
   const [bannedFilter, setBannedFilter] = React.useState<AdminBannedFilter>(
     initialQuery?.banned ?? "all",
   );
-  const [page, setPage] = React.useState(initialQuery?.page ?? 1);
-  const [actionError, setActionError] = React.useState<string | null>(null);
+  const [page, setPage] = React.useState(() =>
+    normalizePositiveInteger(initialQuery?.page, 1),
+  );
+  const [queryError, setQueryError] = React.useState<string | null>(null);
 
   // Dialog states
   const [editUser, setEditUser] = React.useState<AdminUser | null>(null);
   const [editRole, setEditRole] = React.useState("user");
   const [editPlan, setEditPlan] = React.useState("free");
   const [savingEdit, setSavingEdit] = React.useState(false);
+  const [editError, setEditError] = React.useState<string | null>(null);
+  const editSessionRef = React.useRef(0);
 
   const [creditUser, setCreditUser] = React.useState<AdminUser | null>(null);
   const [creditAmount, setCreditAmount] = React.useState("500");
   const [creditReason, setCreditReason] = React.useState("admin_bonus");
   const [grantingCredits, setGrantingCredits] = React.useState(false);
+  const [creditError, setCreditError] = React.useState<string | null>(null);
+  const creditSessionRef = React.useRef(0);
 
   const [banUser, setBanUser] = React.useState<AdminUser | null>(null);
   const [banReason, setBanReason] = React.useState("");
   const [banDays, setBanDays] = React.useState("");
   const [banning, setBanning] = React.useState(false);
+  const [banError, setBanError] = React.useState<string | null>(null);
+  const banSessionRef = React.useRef(0);
 
   const [unbanUser, setUnbanUser] = React.useState<AdminUser | null>(null);
   const [unbanning, setUnbanning] = React.useState(false);
+  const [unbanError, setUnbanError] = React.useState<string | null>(null);
+  const unbanSessionRef = React.useRef(0);
 
   const [impersonateUser, setImpersonateUser] =
     React.useState<AdminUser | null>(null);
   const [impersonating, setImpersonating] = React.useState(false);
+  const [impersonateError, setImpersonateError] = React.useState<string | null>(
+    null,
+  );
+  const impersonateSessionRef = React.useRef(0);
 
-  const firstRenderRef = React.useRef(true);
+  const callbacksRef = React.useRef({ adapter, onQueryChange });
+  callbacksRef.current = { adapter, onQueryChange };
+  const querySeqRef = React.useRef(0);
 
-  const roleOptions = React.useMemo(
+  const baseRoleOptions = React.useMemo(
     () =>
       extractDistinctValues(
         users.map((u) => u.role),
@@ -135,7 +159,7 @@ export function AdminUsersTable({
     [users, availableRoles],
   );
 
-  const planOptions = React.useMemo(
+  const basePlanOptions = React.useMemo(
     () =>
       extractDistinctValues(
         users.map((u) => u.plan),
@@ -144,53 +168,42 @@ export function AdminUsersTable({
     [users, availablePlans],
   );
 
+  const filterRoleOptions = React.useMemo(
+    () =>
+      roleFilter !== "all"
+        ? extractDistinctValues([roleFilter], baseRoleOptions)
+        : baseRoleOptions,
+    [baseRoleOptions, roleFilter],
+  );
+
+  const filterPlanOptions = React.useMemo(
+    () =>
+      planFilter !== "all"
+        ? extractDistinctValues([planFilter], basePlanOptions)
+        : basePlanOptions,
+    [basePlanOptions, planFilter],
+  );
+
+  const editRoleOptions = React.useMemo(
+    () =>
+      editUser
+        ? extractDistinctValues([editUser.role], baseRoleOptions)
+        : baseRoleOptions,
+    [baseRoleOptions, editUser],
+  );
+
+  const editPlanOptions = React.useMemo(
+    () =>
+      editUser
+        ? extractDistinctValues([editUser.plan], basePlanOptions)
+        : basePlanOptions,
+    [basePlanOptions, editUser],
+  );
+
   const hasCreditsColumn =
     showCreditsColumn ??
     (Boolean(adapter?.grantCredits) ||
       users.some((u) => typeof u.aiCreditsAvailable === "number"));
-
-  const emitQuery = React.useCallback(
-    (next: AdminUsersQuery) => {
-      onQueryChange?.(next);
-      void adapter?.onUsersQueryChange?.(next);
-    },
-    [adapter, onQueryChange],
-  );
-
-  React.useEffect(() => {
-    if (firstRenderRef.current) {
-      firstRenderRef.current = false;
-      return;
-    }
-
-    const query: AdminUsersQuery = {
-      search: search.trim() || undefined,
-      role: roleFilter === "all" ? undefined : roleFilter,
-      plan: planFilter === "all" ? undefined : planFilter,
-      banned: bannedFilter,
-      page,
-      pageSize,
-    };
-
-    if (searchDebounceMs <= 0) {
-      emitQuery(query);
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      emitQuery(query);
-    }, searchDebounceMs);
-    return () => window.clearTimeout(timer);
-  }, [
-    search,
-    roleFilter,
-    planFilter,
-    bannedFilter,
-    page,
-    pageSize,
-    searchDebounceMs,
-    emitQuery,
-  ]);
 
   const filteredUsers = React.useMemo(() => {
     if (filterMode === "server") {
@@ -206,25 +219,70 @@ export function AdminUsersTable({
 
   const paginated = React.useMemo(() => {
     if (filterMode === "server") {
-      const total = totalCount ?? users.length;
-      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
-      const safePage = Math.min(Math.max(1, page), totalPages);
-      const startIndex = total === 0 ? 0 : (safePage - 1) * pageSize + 1;
-      const endIndex = Math.min(total, startIndex + users.length - 1);
-      return {
-        items: [...users],
-        page: safePage,
-        pageSize,
-        totalItems: total,
-        totalPages,
-        startIndex,
-        endIndex: total === 0 ? 0 : endIndex,
-        hasPrev: safePage > 1,
-        hasNext: safePage < totalPages,
-      };
+      return paginateServerItems(users, totalCount, page, pageSize);
     }
     return paginateItems(filteredUsers, page, pageSize);
   }, [filterMode, filteredUsers, users, totalCount, page, pageSize]);
+
+  React.useEffect(() => {
+    if (page !== paginated.page) {
+      setPage(paginated.page);
+    }
+  }, [page, paginated.page]);
+
+  const normalizedQuery = React.useMemo<AdminUsersQuery>(
+    () => ({
+      search: search.trim() || undefined,
+      role: roleFilter === "all" ? undefined : roleFilter,
+      plan: planFilter === "all" ? undefined : planFilter,
+      banned: bannedFilter,
+      page: paginated.page,
+      pageSize,
+    }),
+    [search, roleFilter, planFilter, bannedFilter, paginated.page, pageSize],
+  );
+  const queryKey = JSON.stringify(normalizedQuery);
+  const lastEmittedQueryKeyRef = React.useRef<string>(queryKey);
+
+  React.useEffect(() => {
+    if (queryKey === lastEmittedQueryKeyRef.current) {
+      return;
+    }
+
+    const dispatch = () => {
+      lastEmittedQueryKeyRef.current = queryKey;
+      const seq = ++querySeqRef.current;
+      setQueryError(null);
+      const { adapter: currentAdapter, onQueryChange: currentOnQueryChange } =
+        callbacksRef.current;
+      try {
+        currentOnQueryChange?.(normalizedQuery);
+      } catch {
+        // Ignore consumer sync callback error during notification
+      }
+      if (currentAdapter?.onUsersQueryChange) {
+        Promise.resolve()
+          .then(() => currentAdapter.onUsersQueryChange?.(normalizedQuery))
+          .catch((err) => {
+            if (querySeqRef.current === seq) {
+              setQueryError(
+                err instanceof Error
+                  ? err.message
+                  : "Could not load users. Please try again.",
+              );
+            }
+          });
+      }
+    };
+
+    if (searchDebounceMs <= 0) {
+      dispatch();
+      return;
+    }
+
+    const timer = window.setTimeout(dispatch, searchDebounceMs);
+    return () => window.clearTimeout(timer);
+  }, [queryKey, normalizedQuery, searchDebounceMs]);
 
   const hasActiveFilters =
     Boolean(search.trim()) ||
@@ -241,139 +299,299 @@ export function AdminUsersTable({
   };
 
   const openEditDialog = (row: AdminUser) => {
+    editSessionRef.current += 1;
+    setEditError(null);
     setEditUser(row);
-    setEditRole(row.role.toLowerCase());
-    setEditPlan(row.plan.toLowerCase());
+    setEditRole(row.role);
+    setEditPlan(row.plan);
+  };
+
+  const closeEditDialog = () => {
+    if (savingEdit) {
+      return;
+    }
+    editSessionRef.current += 1;
+    setEditError(null);
+    setEditUser(null);
+  };
+
+  const openCreditDialog = (row: AdminUser) => {
+    creditSessionRef.current += 1;
+    setCreditError(null);
+    setCreditUser(row);
+    setCreditAmount("500");
+    setCreditReason("admin_bonus");
+  };
+
+  const closeCreditDialog = () => {
+    if (grantingCredits) {
+      return;
+    }
+    creditSessionRef.current += 1;
+    setCreditError(null);
+    setCreditUser(null);
+  };
+
+  const openBanDialog = (row: AdminUser) => {
+    banSessionRef.current += 1;
+    setBanError(null);
+    setBanUser(row);
+    setBanReason("");
+    setBanDays("");
+  };
+
+  const closeBanDialog = () => {
+    if (banning) {
+      return;
+    }
+    banSessionRef.current += 1;
+    setBanError(null);
+    setBanUser(null);
+  };
+
+  const openUnbanDialog = (row: AdminUser) => {
+    unbanSessionRef.current += 1;
+    setUnbanError(null);
+    setUnbanUser(row);
+  };
+
+  const closeUnbanDialog = () => {
+    if (unbanning) {
+      return;
+    }
+    unbanSessionRef.current += 1;
+    setUnbanError(null);
+    setUnbanUser(null);
+  };
+
+  const openImpersonateDialog = (row: AdminUser) => {
+    impersonateSessionRef.current += 1;
+    setImpersonateError(null);
+    setImpersonateUser(row);
+  };
+
+  const closeImpersonateDialog = () => {
+    if (impersonating) {
+      return;
+    }
+    impersonateSessionRef.current += 1;
+    setImpersonateError(null);
+    setImpersonateUser(null);
   };
 
   const handleSaveEdit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!editUser || !adapter?.updateUser) {
+    if (!editUser || !adapter?.updateUser || savingEdit) {
       return;
     }
+
+    const latestRow = users.find((u) => String(u.id) === String(editUser.id));
+    if (!latestRow) {
+      setEditError(
+        "This user is no longer in the current list. Close and reopen to refresh.",
+      );
+      return;
+    }
+    if (latestRow.role !== editUser.role || latestRow.plan !== editUser.plan) {
+      setEditError(
+        "This user's role or plan changed while the dialog was open. Reopen to edit the latest values.",
+      );
+      return;
+    }
+
+    const sessionId = editSessionRef.current;
+    const targetUser = editUser;
     setSavingEdit(true);
-    setActionError(null);
+    setEditError(null);
     try {
       await adapter.updateUser({
-        userId: editUser.id,
+        userId: targetUser.id,
         role: editRole,
         plan: editPlan,
       });
-      onActionSuccess?.("updateUser", editUser);
-      setEditUser(null);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Could not update user.";
-      setActionError(message);
+      if (editSessionRef.current === sessionId) {
+        setEditError(message);
+      }
       onActionError?.("updateUser", message);
+      return;
     } finally {
       setSavingEdit(false);
+    }
+
+    if (editSessionRef.current === sessionId) {
+      setEditUser(null);
+      setEditError(null);
+    }
+    try {
+      onActionSuccess?.("updateUser", targetUser);
+    } catch {
+      // Do not misreport a completed mutation as failed.
     }
   };
 
   const handleGrantCredits = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!creditUser || !adapter?.grantCredits) {
+    if (!creditUser || !adapter?.grantCredits || grantingCredits) {
       return;
     }
-    const parsed = Number.parseInt(creditAmount, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      setActionError("Enter a valid positive credit amount.");
+    const trimmedAmount = creditAmount.trim();
+    const parsed = trimmedAmount === "" ? Number.NaN : Number(trimmedAmount);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000_000) {
+      setCreditError("Enter a whole number between 1 and 1,000,000.");
       return;
     }
+    const sessionId = creditSessionRef.current;
+    const targetUser = creditUser;
     setGrantingCredits(true);
-    setActionError(null);
+    setCreditError(null);
     try {
       await adapter.grantCredits({
-        userId: creditUser.id,
+        userId: targetUser.id,
         amount: parsed,
         reason: creditReason.trim() || "admin_bonus",
       });
-      onActionSuccess?.("grantCredits", creditUser);
-      setCreditUser(null);
-      setCreditAmount("500");
-      setCreditReason("admin_bonus");
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to grant credits.";
-      setActionError(message);
+      if (creditSessionRef.current === sessionId) {
+        setCreditError(message);
+      }
       onActionError?.("grantCredits", message);
+      return;
     } finally {
       setGrantingCredits(false);
+    }
+
+    if (creditSessionRef.current === sessionId) {
+      setCreditUser(null);
+      setCreditAmount("500");
+      setCreditReason("admin_bonus");
+      setCreditError(null);
+    }
+    try {
+      onActionSuccess?.("grantCredits", targetUser);
+    } catch {
+      // Do not misreport a completed mutation as failed.
     }
   };
 
   const handleBanSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!banUser || !banReason.trim() || !adapter?.banUser) {
+    if (!banUser || !banReason.trim() || !adapter?.banUser || banning) {
       return;
     }
     const trimmedDays = banDays.trim();
-    const parsedDays = trimmedDays ? Number.parseInt(trimmedDays, 10) : null;
+    const parsedDays = trimmedDays === "" ? null : Number(trimmedDays);
+    if (
+      parsedDays !== null &&
+      (!Number.isSafeInteger(parsedDays) || parsedDays < 1 || parsedDays > 3650)
+    ) {
+      setBanError("Enter a whole number between 1 and 3,650.");
+      return;
+    }
+    const sessionId = banSessionRef.current;
+    const targetUser = banUser;
     setBanning(true);
-    setActionError(null);
+    setBanError(null);
     try {
       await adapter.banUser({
-        userId: banUser.id,
+        userId: targetUser.id,
         reason: banReason.trim(),
-        expiresInDays:
-          parsedDays && Number.isFinite(parsedDays) && parsedDays > 0
-            ? parsedDays
-            : null,
+        expiresInDays: parsedDays,
       });
-      onActionSuccess?.("banUser", banUser);
-      setBanUser(null);
-      setBanReason("");
-      setBanDays("");
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to ban user.";
-      setActionError(message);
+      if (banSessionRef.current === sessionId) {
+        setBanError(message);
+      }
       onActionError?.("banUser", message);
+      return;
     } finally {
       setBanning(false);
+    }
+
+    if (banSessionRef.current === sessionId) {
+      setBanUser(null);
+      setBanReason("");
+      setBanDays("");
+      setBanError(null);
+    }
+    try {
+      onActionSuccess?.("banUser", targetUser);
+    } catch {
+      // Do not misreport a completed mutation as failed.
     }
   };
 
   const handleConfirmUnban = async () => {
-    if (!unbanUser || !adapter?.unbanUser) {
+    if (!unbanUser || !adapter?.unbanUser || unbanning) {
       return;
     }
+    const sessionId = unbanSessionRef.current;
+    const targetUser = unbanUser;
     setUnbanning(true);
-    setActionError(null);
+    setUnbanError(null);
     try {
-      await adapter.unbanUser({ userId: unbanUser.id });
-      onActionSuccess?.("unbanUser", unbanUser);
-      setUnbanUser(null);
+      await adapter.unbanUser({ userId: targetUser.id });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to unban user.";
-      setActionError(message);
+      if (unbanSessionRef.current === sessionId) {
+        setUnbanError(message);
+      }
       onActionError?.("unbanUser", message);
+      return;
     } finally {
       setUnbanning(false);
+    }
+
+    if (unbanSessionRef.current === sessionId) {
+      setUnbanUser(null);
+      setUnbanError(null);
+    }
+    try {
+      onActionSuccess?.("unbanUser", targetUser);
+    } catch {
+      // Do not misreport a completed mutation as failed.
     }
   };
 
   const handleConfirmImpersonate = async () => {
-    if (!impersonateUser || !adapter?.impersonateUser) {
+    if (!impersonateUser || !adapter?.impersonateUser || impersonating) {
       return;
     }
+    const sessionId = impersonateSessionRef.current;
+    const targetUser = impersonateUser;
     setImpersonating(true);
-    setActionError(null);
+    setImpersonateError(null);
     try {
-      await adapter.impersonateUser({ userId: impersonateUser.id });
-      onActionSuccess?.("impersonateUser", impersonateUser);
-      setImpersonateUser(null);
+      await adapter.impersonateUser({ userId: targetUser.id });
     } catch (err) {
       const message =
         err instanceof Error
           ? err.message
           : "Could not start impersonation session.";
-      setActionError(message);
+      if (impersonateSessionRef.current === sessionId) {
+        setImpersonateError(message);
+      }
       onActionError?.("impersonateUser", message);
+      return;
     } finally {
       setImpersonating(false);
+    }
+
+    if (impersonateSessionRef.current === sessionId) {
+      setImpersonateUser(null);
+      setImpersonateError(null);
+    }
+    try {
+      onActionSuccess?.("impersonateUser", targetUser);
+    } catch {
+      // Do not misreport a completed mutation as failed.
     }
   };
 
@@ -459,7 +677,7 @@ export function AdminUsersTable({
             className={SELECT_CLASS}
           >
             <option value="all">All roles</option>
-            {roleOptions.map((role) => (
+            {filterRoleOptions.map((role) => (
               <option key={role} value={role}>
                 Role: {role}
               </option>
@@ -476,7 +694,7 @@ export function AdminUsersTable({
             className={SELECT_CLASS}
           >
             <option value="all">All plans</option>
-            {planOptions.map((plan) => (
+            {filterPlanOptions.map((plan) => (
               <option key={plan} value={plan}>
                 Plan: {plan}
               </option>
@@ -500,7 +718,7 @@ export function AdminUsersTable({
       </div>
 
       <div className="p-5">
-        {actionError && (
+        {queryError && (
           <div
             role="alert"
             className={cx(
@@ -508,7 +726,7 @@ export function AdminUsersTable({
               classNames?.error,
             )}
           >
-            {actionError}
+            {queryError}
           </div>
         )}
 
@@ -645,7 +863,7 @@ export function AdminUsersTable({
                       {hasCreditsColumn && (
                         <td className="px-4 py-3 font-mono text-xs text-neutral-800 dark:text-neutral-200">
                           {typeof row.aiCreditsAvailable === "number"
-                            ? row.aiCreditsAvailable.toLocaleString()
+                            ? formatAdminNumber(row.aiCreditsAvailable)
                             : "-"}
                         </td>
                       )}
@@ -666,11 +884,7 @@ export function AdminUsersTable({
                             <button
                               type="button"
                               aria-label={`Grant credits to ${row.email}`}
-                              onClick={() => {
-                                setCreditUser(row);
-                                setCreditAmount("500");
-                                setCreditReason("admin_bonus");
-                              }}
+                              onClick={() => openCreditDialog(row)}
                               className={BTN_OUTLINE}
                             >
                               Credits
@@ -680,7 +894,7 @@ export function AdminUsersTable({
                             <button
                               type="button"
                               aria-label={`Impersonate ${row.email}`}
-                              onClick={() => setImpersonateUser(row)}
+                              onClick={() => openImpersonateDialog(row)}
                               className={BTN_OUTLINE}
                             >
                               Impersonate
@@ -692,7 +906,7 @@ export function AdminUsersTable({
                                   <button
                                     type="button"
                                     aria-label={`Unban ${row.email}`}
-                                    onClick={() => setUnbanUser(row)}
+                                    onClick={() => openUnbanDialog(row)}
                                     className={BTN_OUTLINE}
                                   >
                                     Unban
@@ -702,11 +916,7 @@ export function AdminUsersTable({
                                   <button
                                     type="button"
                                     aria-label={`Ban ${row.email}`}
-                                    onClick={() => {
-                                      setBanUser(row);
-                                      setBanReason("");
-                                      setBanDays("");
-                                    }}
+                                    onClick={() => openBanDialog(row)}
                                     className="inline-flex h-8 items-center justify-center rounded-lg border border-red-300 bg-white px-2.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 dark:border-red-800 dark:bg-neutral-900 dark:text-red-300 dark:hover:bg-red-950/50"
                                   >
                                     Ban
@@ -738,7 +948,7 @@ export function AdminUsersTable({
               <button
                 type="button"
                 disabled={!paginated.hasPrev}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => setPage(Math.max(1, paginated.page - 1))}
                 className={BTN_OUTLINE}
               >
                 Previous
@@ -750,7 +960,7 @@ export function AdminUsersTable({
                 type="button"
                 disabled={!paginated.hasNext}
                 onClick={() =>
-                  setPage((p) => Math.min(paginated.totalPages, p + 1))
+                  setPage(Math.min(paginated.totalPages, paginated.page + 1))
                 }
                 className={BTN_OUTLINE}
               >
@@ -764,9 +974,10 @@ export function AdminUsersTable({
       {/* Edit Role / Plan Dialog */}
       <AdminDialog
         open={Boolean(editUser)}
+        dismissible={!savingEdit}
         onOpenChange={(open) => {
           if (!open) {
-            setEditUser(null);
+            closeEditDialog();
           }
         }}
         title="Edit user role & plan"
@@ -780,20 +991,31 @@ export function AdminUsersTable({
           }}
           className="space-y-4"
         >
+          {editError && (
+            <div
+              role="alert"
+              className={cx(
+                "rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300",
+                classNames?.error,
+              )}
+            >
+              {editError}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-edit-role"
+              htmlFor={`${idPrefix}-edit-role`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Role
             </label>
             <select
-              id="admin-edit-role"
+              id={`${idPrefix}-edit-role`}
               value={editRole}
               onChange={(e) => setEditRole(e.target.value)}
               className={cx(SELECT_CLASS, "w-full")}
             >
-              {roleOptions.map((role) => (
+              {editRoleOptions.map((role) => (
                 <option key={role} value={role}>
                   {role}
                 </option>
@@ -803,18 +1025,18 @@ export function AdminUsersTable({
 
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-edit-plan"
+              htmlFor={`${idPrefix}-edit-plan`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Plan
             </label>
             <select
-              id="admin-edit-plan"
+              id={`${idPrefix}-edit-plan`}
               value={editPlan}
               onChange={(e) => setEditPlan(e.target.value)}
               className={cx(SELECT_CLASS, "w-full")}
             >
-              {planOptions.map((plan) => (
+              {editPlanOptions.map((plan) => (
                 <option key={plan} value={plan}>
                   {plan}
                 </option>
@@ -825,7 +1047,8 @@ export function AdminUsersTable({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setEditUser(null)}
+              disabled={savingEdit}
+              onClick={closeEditDialog}
               className={BTN_OUTLINE}
             >
               Cancel
@@ -840,9 +1063,10 @@ export function AdminUsersTable({
       {/* Grant Credits Dialog */}
       <AdminDialog
         open={Boolean(creditUser)}
+        dismissible={!grantingCredits}
         onOpenChange={(open) => {
           if (!open) {
-            setCreditUser(null);
+            closeCreditDialog();
           }
         }}
         title="Grant credits"
@@ -858,15 +1082,26 @@ export function AdminUsersTable({
           }}
           className="space-y-4"
         >
+          {creditError && (
+            <div
+              role="alert"
+              className={cx(
+                "rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300",
+                classNames?.error,
+              )}
+            >
+              {creditError}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-grant-credit-amount"
+              htmlFor={`${idPrefix}-grant-credit-amount`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Credit amount
             </label>
             <input
-              id="admin-grant-credit-amount"
+              id={`${idPrefix}-grant-credit-amount`}
               type="number"
               min={1}
               max={1_000_000}
@@ -878,13 +1113,13 @@ export function AdminUsersTable({
           </div>
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-grant-credit-reason"
+              htmlFor={`${idPrefix}-grant-credit-reason`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Reason (audit note)
             </label>
             <input
-              id="admin-grant-credit-reason"
+              id={`${idPrefix}-grant-credit-reason`}
               maxLength={120}
               value={creditReason}
               onChange={(e) => setCreditReason(e.target.value)}
@@ -894,7 +1129,8 @@ export function AdminUsersTable({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setCreditUser(null)}
+              disabled={grantingCredits}
+              onClick={closeCreditDialog}
               className={BTN_OUTLINE}
             >
               Cancel
@@ -913,9 +1149,10 @@ export function AdminUsersTable({
       {/* Ban User Dialog */}
       <AdminDialog
         open={Boolean(banUser)}
+        dismissible={!banning}
         onOpenChange={(open) => {
           if (!open) {
-            setBanUser(null);
+            closeBanDialog();
           }
         }}
         title="Ban user account"
@@ -931,15 +1168,26 @@ export function AdminUsersTable({
           }}
           className="space-y-4"
         >
+          {banError && (
+            <div
+              role="alert"
+              className={cx(
+                "rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300",
+                classNames?.error,
+              )}
+            >
+              {banError}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-ban-reason"
+              htmlFor={`${idPrefix}-ban-reason`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Reason
             </label>
             <textarea
-              id="admin-ban-reason"
+              id={`${idPrefix}-ban-reason`}
               required
               rows={3}
               maxLength={300}
@@ -952,13 +1200,13 @@ export function AdminUsersTable({
 
           <div className="space-y-1.5">
             <label
-              htmlFor="admin-ban-days"
+              htmlFor={`${idPrefix}-ban-days`}
               className="block text-sm font-medium text-neutral-900 dark:text-neutral-100"
             >
               Expires in days (optional, leave blank for permanent)
             </label>
             <input
-              id="admin-ban-days"
+              id={`${idPrefix}-ban-days`}
               type="number"
               min={1}
               max={3650}
@@ -972,7 +1220,8 @@ export function AdminUsersTable({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setBanUser(null)}
+              disabled={banning}
+              onClick={closeBanDialog}
               className={BTN_OUTLINE}
             >
               Cancel
@@ -991,9 +1240,10 @@ export function AdminUsersTable({
       {/* Unban Confirm Dialog */}
       <AdminDialog
         open={Boolean(unbanUser)}
+        dismissible={!unbanning}
         onOpenChange={(open) => {
           if (!open) {
-            setUnbanUser(null);
+            closeUnbanDialog();
           }
         }}
         title="Unban this user?"
@@ -1003,33 +1253,48 @@ export function AdminUsersTable({
             : undefined
         }
       >
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setUnbanUser(null)}
-            className={BTN_OUTLINE}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={unbanning}
-            onClick={() => {
-              void handleConfirmUnban();
-            }}
-            className={BTN_PRIMARY}
-          >
-            {unbanning ? "Restoring..." : "Unban User"}
-          </button>
+        <div className="space-y-4">
+          {unbanError && (
+            <div
+              role="alert"
+              className={cx(
+                "rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300",
+                classNames?.error,
+              )}
+            >
+              {unbanError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={unbanning}
+              onClick={closeUnbanDialog}
+              className={BTN_OUTLINE}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={unbanning}
+              onClick={() => {
+                void handleConfirmUnban();
+              }}
+              className={BTN_PRIMARY}
+            >
+              {unbanning ? "Restoring..." : "Unban User"}
+            </button>
+          </div>
         </div>
       </AdminDialog>
 
       {/* Impersonate Confirm Dialog */}
       <AdminDialog
         open={Boolean(impersonateUser)}
+        dismissible={!impersonating}
         onOpenChange={(open) => {
           if (!open) {
-            setImpersonateUser(null);
+            closeImpersonateDialog();
           }
         }}
         title="Impersonate user session?"
@@ -1039,24 +1304,38 @@ export function AdminUsersTable({
             : undefined
         }
       >
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setImpersonateUser(null)}
-            className={BTN_OUTLINE}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={impersonating}
-            onClick={() => {
-              void handleConfirmImpersonate();
-            }}
-            className={BTN_PRIMARY}
-          >
-            {impersonating ? "Starting..." : "Start Impersonating"}
-          </button>
+        <div className="space-y-4">
+          {impersonateError && (
+            <div
+              role="alert"
+              className={cx(
+                "rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300",
+                classNames?.error,
+              )}
+            >
+              {impersonateError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={impersonating}
+              onClick={closeImpersonateDialog}
+              className={BTN_OUTLINE}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={impersonating}
+              onClick={() => {
+                void handleConfirmImpersonate();
+              }}
+              className={BTN_PRIMARY}
+            >
+              {impersonating ? "Starting..." : "Start Impersonating"}
+            </button>
+          </div>
         </div>
       </AdminDialog>
     </section>

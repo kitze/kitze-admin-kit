@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { formatAdminNumber } from "../core/helpers";
 import type {
   AdminAdapter,
   AdminUser,
@@ -105,13 +106,19 @@ export function AdminDashboardShell({
     {
       id: "users",
       label: "Users",
-      badge: users.length,
+      badge:
+        usersTableProps?.filterMode === "server"
+          ? (usersTableProps.totalCount ?? users.length)
+          : users.length,
       icon: <UsersIcon className="size-3.5" />,
     },
     {
       id: "audit",
       label: "Audit Log",
-      badge: auditLogs.length,
+      badge:
+        auditLogProps?.filterMode === "server"
+          ? (auditLogProps.totalCount ?? auditLogs.length)
+          : auditLogs.length,
       icon: <ScrollTextIcon className="size-3.5" />,
     },
     {
@@ -128,7 +135,23 @@ export function AdminDashboardShell({
     })),
   ];
 
-  const activeExtraTab = extraTabs.find((t) => t.id === currentTab);
+  const isValidTab = tabs.some((t) => t.id === currentTab);
+  const effectiveTab = isValidTab ? currentTab : "users";
+
+  React.useEffect(() => {
+    if (!isValidTab && controlledTab === undefined) {
+      setUncontrolledTab("users");
+      onTabChange?.("users");
+    }
+  }, [isValidTab, controlledTab, onTabChange]);
+
+  const handleRefreshDiagnostics = React.useMemo(
+    () =>
+      adapter?.refreshDiagnostics
+        ? () => adapter.refreshDiagnostics?.()
+        : undefined,
+    [adapter],
+  );
 
   return (
     <div
@@ -173,7 +196,7 @@ export function AdminDashboardShell({
               </div>
               <div className="mt-2 text-2xl font-bold text-neutral-950 dark:text-neutral-50">
                 {typeof stat.value === "number"
-                  ? stat.value.toLocaleString()
+                  ? formatAdminNumber(stat.value)
                   : stat.value}
               </div>
             </div>
@@ -189,7 +212,7 @@ export function AdminDashboardShell({
           className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-neutral-200 bg-neutral-100/80 p-1 dark:border-neutral-800 dark:bg-neutral-900/80"
         >
           {tabs.map((tab) => {
-            const selected = currentTab === tab.id;
+            const selected = effectiveTab === tab.id;
             return (
               <button
                 key={tab.id}
@@ -218,34 +241,57 @@ export function AdminDashboardShell({
           })}
         </div>
 
-        <div role="tabpanel" data-slot="admin-tab-panel" data-tab={currentTab}>
-          {currentTab === "users" && (
-            <AdminUsersTable
-              users={users}
-              adapter={adapter}
-              currentUserId={currentUserId}
-              {...usersTableProps}
-            />
-          )}
-
-          {currentTab === "audit" && (
-            <AdminAuditLogTable
-              entries={auditLogs}
-              adapter={adapter}
-              {...auditLogProps}
-            />
-          )}
-
-          {currentTab === "diagnostics" && (
-            <AdminDiagnosticsGrid
-              diagnostics={diagnostics}
-              onRefresh={adapter?.refreshDiagnostics}
-              {...diagnosticsProps}
-            />
-          )}
-
-          {activeExtraTab && activeExtraTab.content}
+        <div
+          role="tabpanel"
+          data-slot="admin-tab-panel"
+          data-tab="users"
+          hidden={effectiveTab !== "users"}
+        >
+          <AdminUsersTable
+            users={users}
+            adapter={adapter}
+            currentUserId={currentUserId}
+            {...usersTableProps}
+          />
         </div>
+
+        <div
+          role="tabpanel"
+          data-slot="admin-tab-panel"
+          data-tab="audit"
+          hidden={effectiveTab !== "audit"}
+        >
+          <AdminAuditLogTable
+            entries={auditLogs}
+            adapter={adapter}
+            {...auditLogProps}
+          />
+        </div>
+
+        <div
+          role="tabpanel"
+          data-slot="admin-tab-panel"
+          data-tab="diagnostics"
+          hidden={effectiveTab !== "diagnostics"}
+        >
+          <AdminDiagnosticsGrid
+            diagnostics={diagnostics}
+            onRefresh={handleRefreshDiagnostics}
+            {...diagnosticsProps}
+          />
+        </div>
+
+        {extraTabs.map((tab) => (
+          <div
+            key={tab.id}
+            role="tabpanel"
+            data-slot="admin-tab-panel"
+            data-tab={tab.id}
+            hidden={effectiveTab !== tab.id}
+          >
+            {tab.content}
+          </div>
+        ))}
       </div>
     </div>
   );

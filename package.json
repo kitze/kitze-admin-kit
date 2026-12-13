@@ -1,6 +1,6 @@
 {
   "name": "@kitze/admin-kit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Framework-agnostic React 19 SaaS admin UI kit: users management table, sticky impersonation banner, immutable audit log, and runtime diagnostics",
   "type": "module",
   "sideEffects": false,
